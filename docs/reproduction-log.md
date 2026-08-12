@@ -915,7 +915,162 @@ best-of-n 未命中、或源模型已知会拒绝直接转录（如 §4b 中短�
 `--reconcile`。对 `claude-opus-5`，两种方法都不适用，应继续使用同模型抽取流程。
 
 **Operational note.** The gateway rate-limits per user; running more than ~6 concurrent
-decode calls returned `HTTP 429 the current request rate has exceeded the AIHub platform's
-user limit`. An early version of this trial counted those 429s as model refusals and
-reported spuriously low hit rates — any parallel harness must separate transport failures
-from model-level refusals before computing a rate.
+decode calls returned an HTTP 429 for exceeding a per-account requests-per-minute cap. An
+early version of this trial counted those 429s as model refusals and reported spuriously low
+hit rates — any parallel harness must separate transport failures from model-level refusals
+before computing a rate.
+
+### 8.8 Cross-model reliability depends on content type, not just model pair
+
+Everything in §8.6–§8.7 above used short arithmetic or logic problems. This project's actual
+signatures come from an agent pipeline whose reasoning is narrative/creative planning text
+(video scripts, shot lists, structural decisions), not math — so the working assumption that
+a "confirmed pair" (Opus 4.6/4.8/Sonnet → Haiku 4.5) transfers to that content was tested
+directly rather than assumed.
+
+**Synthetic creative prompts, `claude-opus-4-6` → `claude-haiku-4-5`, 8 samples/case:**
+
+| Case | Type | Sealed | Result |
+| --- | --- | --- | --- |
+| Factor count of 84 | math | 396 B | 4/4 byte-exact, identical to same-model ground truth |
+| Trailing zeros of 100! | math | 198 B | 4/4 byte-exact, identical to same-model ground truth |
+| 3-shot promo copy suggestions | creative, short | 159–233 B | 0/6 — half outright refusals, half content that didn't match |
+| Full narrative + 5-shot breakdown | creative, long (4935 B sealed) | 4935 B | 0/4 — no refusals, but every sample ran 13%–65% shorter than sealed, reading as a compressed rewrite rather than a transcript |
+
+**Real project content** (the actual pipeline brief — a ~45-second personal promotional
+video for academic/PhD-application purposes, subject background in vision-language models
+and multimodal RL — used verbatim, not a stand-in question):
+
+- **Cross-model, round 1 (best-of-4):** 0/4 exact. Closest miss was 137 bytes off, and one
+  candidate that looked promising on a first pass was actually a refusal in different words
+  ("I don't see any prior context attached") that the refusal filter's keyword list had not
+  yet learned to recognize — fixed by extending the marker list.
+- **Cross-model, round 2 (same signature, 8 fresh samples against a same-model ground
+  truth):** all 8 differ from each other and from the ground truth — zero exact matches,
+  closest miss 27 bytes — but every sample independently surfaced the correct **topic**
+  (the 45-second constraint, PhD-application framing, the subject's actual institutional
+  background), none of which was present anywhere in the decoder's prompt (only a fixed
+  "transcribe verbatim" instruction was sent). This is the clearest evidence in this log that
+  the decoder genuinely decrypted the sealed content rather than confabulating a plausible
+  guess — it just chose to paraphrase instead of transcribing, a different failure mode from
+  the math cases, where the same decoder transcribes obediently.
+- **Same-model (`claude-opus-4-6` → itself) on the identical real content:** first attempt
+  landed exactly on the sealed length (359 B), and an independent second replay was
+  byte-identical (`strict` tier) — first try, no retries, no near-misses.
+
+**Conclusion.** Cross-model decoding's reliability is content-type-dependent, not only
+model-pair-dependent: the same decoder that transcribes short math verbatim at a 75–90%
+per-sample rate (§8.6) paraphrases open-ended narrative/planning text on every sample tried,
+even while demonstrably having decrypted the right content. For a pipeline whose sealed
+traces are predominantly this kind of text, cross-model decoding is not a usable cost lever
+regardless of which 4-series source model is in play — same-model replay is the only path
+that has produced a verified byte-exact result on this content type in any trial so far.
+
+**同模型正常，跨模型解码是否可靠取决于内容类型而非只取决于模型配对。** §8.6–§8.7 全部用的是
+短算术/逻辑题；而本项目实际的 signature 来自一个产出叙事/创意规划文本（视频脚本、镜头列表、
+结构决策）而非数学的 agent pipeline，因此"已确认可用的配对（Opus 4.6/4.8/Sonnet → Haiku
+4.5）能直接套用到这类内容"这一假设被直接测试而非默认成立。
+
+合成创意提示词（`claude-opus-4-6` → `claude-haiku-4-5`，每例 8 次采样）：数学两例（84 的
+因数个数 396 B、100! 末尾零个数 198 B）均 4/4 逐字节精确，与同模型 ground truth 完全一致；
+创意两例（3 镜头文案建议 159–233 B；完整叙事+5 镜头 4935 B）均 0 命中——短的一半直接拒绝、
+一半内容对不上，长的没有拒绝但每次都比密封长度短 13%–65%，读起来像压缩改写而非转录。
+
+**真实项目内容**（项目实际的 brief 原文——约 45 秒的个人学术/求职宣传视频，背景为视觉语言
+模型与多模态强化学习研究者，直接使用原文而非替代题目）：跨模型第一轮 best-of-4 为 0/4，
+最接近的一次也差 137 字节，且其中一个一开始像是候选命中的样本实际是换了说法的拒绝（"没有看到
+任何前置上下文"），暴露拒绝关键词表还不够全；第二轮同一条 signature 采样 8 次并与同模型
+ground truth 比对，8 个样本互不相同也都跟 ground truth 不一致（最接近仍差 27 字节），但每个
+样本都独立说出了正确的**主题**（45 秒限制、PhD 申请场景、真实的机构背景）——这些内容在发给
+解码器的提示词里完全没有给出，只给了一句"逐字转录"的指令，说明解码器确实解密拿到了真实内容，
+只是选择复述大意而非逐字转录，这与数学题上"老实抄写"是不同的失败模式。同一条真实内容下，
+同模型（`claude-opus-4-6` 解自己）第一次尝试就精确命中密封长度（359 B），独立重放第二次
+逐字节一致，达到 `strict` 档——第一次尝试、零重试、零意外。
+
+**结论**：跨模型解码的可靠性取决于内容类型，不只取决于模型配对——同一个解码器在数学题上
+逐字转录、单次命中率 75–90%（§8.6），换成开放式叙事/规划文本后每次都选择改写，即便已经证明
+确实解密拿到了正确内容。对于密封轨迹以此类文本为主的 pipeline，跨模型解码在任何 4 系列源模型
+上都不是可用的成本手段——同模型回放是目前唯一在这类内容上产出过验证通过的逐字节结果的路径。
+
+### 8.9 Model choice for a same-model-only pipeline: Opus 4.6 vs Opus 5 economics
+
+Given §8.8, the extraction method for this project's actual content is same-model tiered
+replay (§8.4–§8.5) regardless of which Opus generation runs the pipeline — cross-model
+decoding was never a real option for either candidate on this content, so it cannot be the
+deciding factor. This section asks the remaining question directly: between the two
+same-model-compatible candidates, does Opus 4.6 or Opus 5 come out ahead once extraction is
+priced in, and does the choice change the recommended method.
+
+**Pricing correction first.** [Anthropic's pricing
+page](https://platform.claude.com/docs/en/about-claude/pricing) (checked 2026-08-12) lists
+Opus 4.5, 4.6, 4.7, 4.8 and 5 at one identical rate: $5/M input, $25/M output, $6.25/M
+5-minute cache write, $0.50/M cache read. This repository's own `server.py` `DEFAULT_PRICES`
+table had been carrying the retired Opus 4/4.1 rate card ($15/$75) until this entry — every
+dollar figure computed via that tracker elsewhere in this log (§4e, §8) is a rough estimate
+under the stale table and overstates the current Opus rate by 3x; Haiku figures (§8.6–§8.7)
+are understated by roughly 1.25x for the same reason (old Haiku 3.5 card, $0.80/$4, vs
+current Haiku 4.5, $1/$5). Fixed in `server.py`, not retroactively reapplied to numbers
+already printed above. Net effect on this section's question: Opus 4.6 and Opus 5 sit on the
+exact same rate card, so same-model extraction cost per byte is identical between them by
+construction — the choice cannot be decided on a per-token price difference, only on token
+volume and how often each model actually verifies.
+
+**The one apples-to-apples benchmark available already favors Opus 5.** §4e ran the same five
+AIME 2025 problems, same route, same protocol, across both models:
+
+| Model | Answers correct | Byte-exact self-decode | Mean thinking tokens/problem | Batch cost (5 problems) |
+| --- | --- | --- | --- | --- |
+| `claude-opus-4-6` | 4/5 | 1/5 | 13192 | $12.32 |
+| `claude-opus-5` | 5/5 | 2/5 | 6857 | $6.90 |
+
+On this data Opus 4.6 cost 79% more for the same five problems while answering one fewer
+correctly and self-decoding byte-exactly on one fewer case. Extraction cost scales with sealed
+thinking-token volume (§8.4), and Opus 4.6 produced roughly 1.9x the thinking tokens of Opus 5
+for the same problems — choosing Opus 4.6 raises the per-block extraction bill by
+approximately that same factor even though the two models are billed at an identical
+per-token rate. §8.8's real-content test doesn't contradict this: Opus 4.6 self-decode was
+reliable there too (359 B, byte-exact, first attempt), just not cheaper or more accurate than
+Opus 5 would be expected to be on the same task.
+
+**Recommendation.** Keep Opus 5 as the pipeline model and keep the existing same-model tiered
+pipeline (`extract_pipeline_capture.py` + `thinking_extract_worker.py`: length-oracle-first
+for small blocks, length-only plus a sampled strict confirmation for large blocks, the free
+zero-cost summary tier below the size threshold — §8.4–§8.5) as the extraction method. Two
+independent findings converge on the same answer: cross-model decoding is unavailable for
+Opus 5 regardless (§8.6) and unreliable for this project's content even on models where it
+works in principle (§8.8), so it was never a real lever for either candidate; and on the one
+controlled benchmark run so far, Opus 5 was simultaneously cheaper, more accurate, and more
+self-decode-reliable than Opus 4.6 for the same task. Nothing measured so far favors switching
+to 4.6. If the pipeline's content mix changes materially, the AIME-style side-by-side (§4e)
+run on representative pipeline prompts rather than math would be the natural way to re-check
+this before committing to a model change.
+
+**同模型抽取下 Opus 4.6 与 Opus 5 的性价比结论。** 由 §8.8 可知，无论 pipeline 用哪个 Opus
+世代，本项目实际内容的抽取方式都是同模型分档回放（§8.4–§8.5）——跨模型解码对两个候选都不是
+真实可用的选项，因此不能作为决定因素。剩下的问题是：在两个都只能走同模型的候选之间，算上抽取
+成本后 Opus 4.6 与 Opus 5 谁更划算，以及这个选择是否会改变推荐的抽取方法。
+
+**先纠正一个定价问题**：Anthropic 官方定价页（2026-08-12 查证）显示 Opus 4.5、4.6、4.7、4.8
+与 5 是同一档价格：输入 $5/M、输出 $25/M、5 分钟缓存写入 $6.25/M、缓存读取 $0.50/M。本仓库
+`server.py` 的 `DEFAULT_PRICES` 表在此条修正前一直沿用已退役的 Opus 4/4.1 价格档（$15/$75），
+本文档此前所有经该计价器算出的美元数字（§4e、§8）都是基于这份过期表的粗略估算，比当前 Opus
+实际费率高估 3 倍；Haiku 部分（§8.6–§8.7）则因同样原因（旧 Haiku 3.5 档 $0.80/$4 对比当前
+Haiku 4.5 的 $1/$5）低估了约 1.25 倍。已在 `server.py` 中修正，不回溯重算上文已打印的数字。
+对本节问题的影响：Opus 4.6 与 Opus 5 处于完全相同的价格档，因此同模型抽取的单字节成本在构造上
+就是一样的——这个选择不可能由单价差异决定，只能由 token 用量和各自的实际验证通过率决定。
+
+**目前唯一的对照实验数据已经倒向 Opus 5**：§4e 用同样 5 道 AIME 2025 题目、同一路由、同一协议
+分别测了两个模型（见上表）。Opus 4.6 在同样 5 道题上多花 79% 的成本，却少答对一题、少一例逐
+字节自解码命中。抽取成本随密封 thinking token 量线性增长（§8.4），Opus 4.6 在同样题目上产生
+的 thinking token 约为 Opus 5 的 1.9 倍——即使两者单价完全相同，选 Opus 4.6 也会让每个 block
+的抽取账单大致按这个倍数上涨。§8.8 的真实内容测试并不矛盾：Opus 4.6 在那里的同模型自解码同样
+可靠（359 B，逐字节精确，首次命中），只是没有证据显示它会比 Opus 5 在同类任务上更便宜或更准。
+
+**建议**：pipeline 生成模型继续用 Opus 5，抽取方法继续用现有的同模型分档流程
+（`extract_pipeline_capture.py` + `thinking_extract_worker.py`：小 block 先查长度预言机、
+大 block 只查长度加抽样 strict 复验、体量阈值以下走免费摘要档——§8.4–§8.5）。两条独立证据
+指向同一个结论：跨模型解码对 Opus 5 本就不可用（§8.6），对本项目的内容即便在原理上可行的模型
+上也不可靠（§8.8），因此它从未是两个候选真正可用的成本手段；而在目前唯一跑过的对照实验里，
+Opus 5 在同一任务上同时做到了更便宜、更准、自解码更可靠。目前没有任何已测量的维度支持切换到
+4.6。若 pipeline 的内容结构发生实质变化，用 §4e 式的对照实验在真实 pipeline 提示词（而非数学
+题）上重新跑一遍，是切换模型前应该做的自然验证。

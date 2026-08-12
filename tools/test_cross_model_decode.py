@@ -108,6 +108,15 @@ def test_refusal_detected_before_length_check() -> None:
     check("refusal_detected", cmd.looks_like_decoder_refusal(refusal) is True)
 
 
+def test_prior_context_phrasing_is_also_detected() -> None:
+    """A real-content pipeline-prompt trial hit a refusal phrased with "prior" instead of
+    "previous" ("I don't see any prior context attached") that the marker list at the time
+    did not recognize, and it was initially miscounted as a promising candidate before a
+    manual diff against ground truth caught it. See docs/reproduction-log.md §8.8."""
+    refusal = "I don't see any prior context attached to this turn, so there's nothing to transcribe."
+    check("prior_context_refusal_detected", cmd.looks_like_decoder_refusal(refusal) is True)
+
+
 def test_genuine_reasoning_containing_refusal_words_is_kept() -> None:
     """Ordinary reasoning frequently contains "I can't ..." mid-stream. Only whole-message
     refusals should be filtered, or the filter throws away real recoveries — the same failure
@@ -131,10 +140,11 @@ def main() -> int:
     test_empty_completion()
     test_immediate_close_tag()
     test_refusal_detected_before_length_check()
+    test_prior_context_phrasing_is_also_detected()
     test_genuine_reasoning_containing_refusal_words_is_kept()
     test_empty_text_is_treated_as_refusal_free()
 
-    total = 8
+    total = 9
     passed = total - len(_failures)
     print(f"\n{passed}/{total} passed")
     if _failures:
